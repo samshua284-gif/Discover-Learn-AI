@@ -71,7 +71,7 @@ internal class LocalVisionEngine(private val context: Context) : AutoCloseable {
         val instance = Engine(EngineConfig(
             modelPath = model.absolutePath,
             backend = Backend.CPU(),
-            visionBackend = Backend.CPU(),
+            visionBackend = Backend.GPU(),
             cacheDir = context.cacheDir.absolutePath
         ))
         try {
