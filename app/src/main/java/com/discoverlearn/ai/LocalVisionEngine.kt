@@ -86,7 +86,7 @@ internal class LocalVisionEngine(private val context: Context) : AutoCloseable {
 
     fun ask(imagePath: String, prompt: String): String {
         val chat = checkNotNull(conversation) { "المحرك المحلي غير مهيأ." }
-        return chat.sendMessage(Contents.of(Content.ImageFile(imagePath), Content.Text(prompt))).text
+        return chat.sendMessage(Contents.of(Content.ImageFile(imagePath), Content.Text(prompt))).toString()
     }
 
     fun askFollowUp(prompt: String): String {
