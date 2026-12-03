@@ -4,7 +4,7 @@ compatibility_date = "2026-12-03"
 workers_dev = true
 
 [vars]
-OPENAI_MODEL = "gpt-4.1-mini"
+GEMINI_MODEL = "gemini-2.5-flash"
 
 [observability]
 enabled = true
