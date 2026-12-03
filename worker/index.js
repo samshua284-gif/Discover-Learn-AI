@@ -65,8 +65,8 @@ export default {
       return json({ detail: "المسار غير موجود." }, 404, cors);
     }
 
-    if (!env.OPENAI_API_KEY) {
-      return json({ detail: "لم يتم إعداد OPENAI_API_KEY في أسرار Cloudflare." }, 503, cors);
+    if (!env.GEMINI_API_KEY) {
+      return json({ detail: "لم يتم إعداد GEMINI_API_KEY في أسرار Cloudflare." }, 503, cors);
     }
 
     let body;
@@ -117,27 +117,21 @@ export default {
     ].join("\n");
 
     try {
-      const upstream = await fetch("https://api.openai.com/v1/responses", {
+      const model = env.GEMINI_MODEL || "gemini-2.5-flash";
+      const upstream = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(env.GEMINI_API_KEY), {
         method: "POST",
         headers: {
-          "authorization": "Bearer " + env.OPENAI_API_KEY,
           "content-type": "application/json"
         },
         body: JSON.stringify({
-          model: env.OPENAI_MODEL || "gpt-4.1-mini",
-          instructions: "أنت مساعد علمي دقيق للتعرّف البصري والتعليم. لا تدّع يقيناً غير متوفر. أعد كائن JSON فقط.",
-          input: [{
+          contents: [{
             role: "user",
-            content: [
-              { type: "input_text", text: prompt },
-              {
-                type: "input_image",
-                image_url: "data:" + mimeType + ";base64," + imageBase64,
-                detail: "high"
-              }
+            parts: [
+              { text: "أنت مساعد علمي دقيق للتعرّف البصري والتعليم. لا تدّع يقيناً غير متوفر. أعد كائن JSON فقط.\\n" + prompt },
+              { inline_data: { mime_type: mimeType, data: imageBase64 } }
             ]
           }],
-          max_output_tokens: 1300
+          generationConfig: { maxOutputTokens: 1300, responseMimeType: "application/json" }
         }),
         signal: AbortSignal.timeout(75000)
       });
@@ -153,7 +147,8 @@ export default {
         return json({ detail: message.slice(0, 500) }, status, cors);
       }
 
-      const data = parseModelJson(extractOutputText(payload));
+      const responseText = (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("\\n");
+      const data = parseModelJson(responseText);
       const result = {
         name: String(data.name || "غير محدد"),
         category: String(data.category || "عام"),
