@@ -62,6 +62,7 @@ private fun DiscoverLearnApp() {
     var progressText by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var engineReady by remember { mutableStateOf(false) }
+    var engineStatus by remember { mutableStateOf("النموذج موجود - يحتاج تشغيل") }
     var showSettings by remember { mutableStateOf(false) }
     val modelExists = remember { mutableStateOf(LocalModel.file(context).exists()) }
 
@@ -122,14 +123,15 @@ private fun DiscoverLearnApp() {
         if (busy || engineReady) return
         busy = true
         error = ""
+        engineStatus = "جارٍ تهيئة المحرك المحلي... قد تستغرق العملية بعض الوقت."
         worker.execute {
             try {
                 val local = LocalVisionEngine(context)
                 local.initialize()
                 LocalEngineHolder.replace(local)
-                ui.post { engineReady = true; busy = false; error = "المحرك المحلي جاهز. يمكنك فصل الإنترنت بعد اكتمال التنزيل." }
+                ui.post { engineReady = true; busy = false; engineStatus = "المحرك المحلي جاهز. يمكنك فصل الإنترنت."; error = "" }
             } catch (t: Throwable) {
-                ui.post { busy = false; error = t.message ?: "تعذر تشغيل النموذج على هذا الجهاز." }
+                ui.post { busy = false; engineStatus = "فشل تشغيل المحرك المحلي"; error = (t.message ?: t.javaClass.simpleName) + " [" + t.javaClass.simpleName + "]" }
             }
         }
     }
@@ -175,7 +177,9 @@ private fun DiscoverLearnApp() {
                 Card(colors = CardDefaults.cardColors(containerColor = CardBg), shape = RoundedCornerShape(22.dp)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.End) {
                         Text("حالة الذكاء الاصطناعي", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text(if (engineReady) "المحرك المحلي جاهز" else if (modelExists.value) "النموذج موجود - يحتاج تشغيل" else "النموذج غير مثبت", color = Aqua)
+                        Text(if (engineReady) "المحرك المحلي جاهز" else if (busy && !downloading) engineStatus else if (modelExists.value) engineStatus else "النموذج غير مثبت", color = Aqua)
+                        if (busy && !downloading) { Spacer(Modifier.height(8.dp)); LinearProgressIndicator(modifier = Modifier.fillMaxWidth()); Text(engineStatus, color = Color.White, fontSize = 13.sp, textAlign = TextAlign.End) }
+                        if (error.isNotBlank()) Text(error, color = Color(0xFFFFA0A0), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), textAlign = TextAlign.End)
                         if (!modelExists.value) {
                             Text("حجم النموذج نحو 3.66 GB. يلزم اتصال إنترنت ومساحة تخزين كافية للتنزيل الأول فقط.", color = Color.LightGray, textAlign = TextAlign.End)
                             OutlinedTextField(value = token, onValueChange = { token = it }, modifier = Modifier.fillMaxWidth(),
@@ -188,7 +192,7 @@ private fun DiscoverLearnApp() {
                             }
                         } else if (!engineReady) {
                             Button(onClick = { initializeModel() }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = Violet)) { Text("تشغيل المحرك المحلي") }
+                                colors = ButtonDefaults.buttonColors(containerColor = Violet, disabledContainerColor = Color(0xFF49316F))) { Text(if (busy) "جارٍ تشغيل المحرك..." else "تشغيل المحرك المحلي", color = Color.White) }
                         } else {
                             Text("يمكنك الآن تحليل الصور دون إرسالها إلى أي خادم.", color = Aqua)
                         }
