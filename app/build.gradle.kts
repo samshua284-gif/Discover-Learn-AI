@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
  id("com.android.application")
  id("org.jetbrains.kotlin.android")
@@ -6,10 +8,23 @@ plugins {
 android {
  namespace = "com.discoverlearn.ai"
  compileSdk = 35
- defaultConfig { applicationId = "com.discoverlearn.ai"; minSdk = 26; targetSdk = 35; versionCode = 2; versionName = "2.0.0" }
+ defaultConfig {
+  applicationId = "com.discoverlearn.ai"
+  minSdk = 26
+  targetSdk = 35
+  versionCode = 2
+  versionName = "2.0.0"
+ }
  buildFeatures { compose = true }
- compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
- kotlinOptions { jvmTarget = "17" }
+ compileOptions {
+  sourceCompatibility = JavaVersion.VERSION_17
+  targetCompatibility = JavaVersion.VERSION_17
+ }
+}
+kotlin {
+ compilerOptions {
+  jvmTarget.set(JvmTarget.JVM_17)
+ }
 }
 dependencies {
  implementation(platform("androidx.compose:compose-bom:2024.12.01"))
