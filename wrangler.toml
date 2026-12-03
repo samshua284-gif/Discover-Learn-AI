@@ -1,0 +1,10 @@
+name = "discover-learn-ai"
+main = "worker/index.js"
+compatibility_date = "2026-12-03"
+workers_dev = true
+
+[vars]
+OPENAI_MODEL = "gpt-4.1-mini"
+
+[observability]
+enabled = true
