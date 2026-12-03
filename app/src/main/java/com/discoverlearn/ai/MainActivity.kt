@@ -147,7 +147,7 @@ private fun DiscoverLearnApp() {
         worker.execute {
             try {
                 val text = if (followUp) LocalEngineHolder.engine()?.askFollowUp(prompt)
-                    ?: error("المحرك المحلي غير متاح")
+                    ?: throw IllegalStateException("المحرك المحلي غير متاح")
                 else LocalEngineHolder.engine()?.ask(path!!, prompt) ?: error("المحرك المحلي غير متاح")
                 ui.post { answer = text; question = ""; busy = false }
             } catch (t: Throwable) {
