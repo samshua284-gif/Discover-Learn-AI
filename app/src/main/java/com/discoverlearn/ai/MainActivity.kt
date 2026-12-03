@@ -66,9 +66,18 @@ private fun DiscoverLearnApp() {
     var showSettings by remember { mutableStateOf(false) }
     val modelExists = remember { mutableStateOf(LocalModel.file(context).exists()) }
 
-    fun saveImage(bitmap: Bitmap) {
+    // Reduce image dimensions before inference to limit RAM use and vision latency.
+    fun saveImage(source: Bitmap) {
+        val maxSide = 768
+        val scale = minOf(1f, maxSide.toFloat() / maxOf(source.width, source.height))
+        val bitmap = if (scale < 1f) Bitmap.createScaledBitmap(
+            source,
+            (source.width * scale).toInt().coerceAtLeast(1),
+            (source.height * scale).toInt().coerceAtLeast(1),
+            true
+        ) else source
         val file = File(context.cacheDir, "current_discovery.jpg")
-        FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 82, it) }
         image = bitmap
         imagePath = file.absolutePath
         answer = ""
@@ -77,10 +86,18 @@ private fun DiscoverLearnApp() {
 
     fun chooseUri(uri: Uri) {
         try {
-            context.contentResolver.openInputStream(uri).use { stream ->
-                val bitmap = BitmapFactory.decodeStream(stream) ?: error("تعذر قراءة الصورة")
-                saveImage(bitmap)
-            }
+            val resolver = context.contentResolver
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri).use { stream -> BitmapFactory.decodeStream(stream, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("تعذر قراءة أبعاد الصورة")
+            val largest = maxOf(bounds.outWidth, bounds.outHeight)
+            var sample = 1
+            while (largest / (sample * 2) >= 768) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bitmap = resolver.openInputStream(uri).use { stream ->
+                BitmapFactory.decodeStream(stream, null, options)
+            } ?: error("تعذر فك ترميز الصورة")
+            saveImage(bitmap)
         } catch (t: Throwable) { error = t.message ?: "تعذّر فتح الصورة" }
     }
 
@@ -142,18 +159,19 @@ private fun DiscoverLearnApp() {
         val path = imagePath
         if (!followUp && path == null) { error = "التقط صورة أو اختر صورة أولاً."; return }
         val prompt = if (followUp) question.trim() else
-            "حلّل الصورة بدقة وباللغة العربية. اذكر اسم الشيء المحتمل، وتصنيفه، ووصفاً واضحاً، وحقائق مهمة، واستخداماته، والتحذيرات إن وجدت. ميّز بين ما تراه فعلاً وما لا يمكن الجزم به. لا تخترع معلومات. نظّم الإجابة بعناوين ونقاط."
+            "حلّل الصورة باللغة العربية بإيجاز ودقة: حدّد أبرز الأشياء الظاهرة وماهيتها وخصائصها واستخداماتها المحتملة. اذكر فقط ما تدعمه الصورة، وصرّح بعدم اليقين عند الحاجة. رتّب الإجابة في نقاط واضحة."
         if (followUp && question.isBlank()) { error = "اكتب سؤالك أولاً."; return }
         busy = true
+        engineStatus = if (followUp) "جارٍ تجهيز الإجابة عن سؤالك..." else "جارٍ تحليل الصورة محلياً؛ قد يستغرق ذلك وقتاً حسب النموذج."
         error = ""
         worker.execute {
             try {
                 val text = if (followUp) LocalEngineHolder.engine()?.askFollowUp(prompt)
                     ?: throw IllegalStateException("المحرك المحلي غير متاح")
                 else LocalEngineHolder.engine()?.ask(path!!, prompt) ?: error("المحرك المحلي غير متاح")
-                ui.post { answer = text; question = ""; busy = false }
+                ui.post { answer = text; question = ""; busy = false; engineStatus = "اكتمل التحليل المحلي." }
             } catch (t: Throwable) {
-                ui.post { busy = false; error = t.message ?: "حدث خطأ أثناء التحليل المحلي." }
+                ui.post { busy = false; engineStatus = "تعذّر إكمال التحليل."; error = t.message ?: "حدث خطأ أثناء التحليل المحلي." }
             }
         }
     }
