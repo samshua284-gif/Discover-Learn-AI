@@ -92,14 +92,14 @@ internal class LocalVisionEngine(private val context: Context) : AutoCloseable {
             Content.ImageFile(image.absolutePath),
             Content.Text(prompt)
         ))
-        return response.text.trim().also {
+        return response.contents.toString().trim().also {
             check(it.isNotBlank()) { "أعاد النموذج استجابة فارغة. تحقق من توافق ملف النموذج ومحرك الرؤية، ثم أعد المحاولة." }
         }
     }
 
     fun askFollowUp(prompt: String): String {
         val chat = checkNotNull(conversation) { "ابدأ بتحليل صورة أولاً." }
-        return chat.sendMessage(prompt).text.trim().also {
+        return chat.sendMessage(prompt).contents.toString().trim().also {
             check(it.isNotBlank()) { "أعاد النموذج استجابة فارغة." }
         }
     }
