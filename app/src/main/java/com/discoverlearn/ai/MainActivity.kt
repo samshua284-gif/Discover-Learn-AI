@@ -12,10 +12,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -30,17 +29,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 private val Ink = Color(0xFF100D2B)
 private val Violet = Color(0xFF762BDA)
 private val Aqua = Color(0xFF67D9FF)
 private val CardBg = Color(0xFF211A49)
-private val executor = Executors.newSingleThreadExecutor()
+private val worker = Executors.newSingleThreadExecutor()
+private val ui = Handler(Looper.getMainLooper())
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,93 +47,111 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Discovery(
-    val name: String, val category: String, val confidence: String,
-    val summary: String, val description: String, val facts: String,
-    val uses: String, val caution: String
-)
-
 @Composable
-fun DiscoverLearnApp() {
+private fun DiscoverLearnApp() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { context.getSharedPreferences("discover_learn", 0) }
-    var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "") ?: "") }
-    var showSettings by remember { mutableStateOf(false) }
-    var showHistory by remember { mutableStateOf(false) }
+    var token by remember { mutableStateOf(prefs.getString("hf_token", "") ?: "") }
     var image by remember { mutableStateOf<Bitmap?>(null) }
-    var result by remember { mutableStateOf<Discovery?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    var imagePath by remember { mutableStateOf<String?>(null) }
+    var answer by remember { mutableStateOf("") }
     var question by remember { mutableStateOf("") }
-    var tab by remember { mutableIntStateOf(0) }
-    var history by remember { mutableStateOf(prefs.getString("history", "[]") ?: "[]") }
+    var busy by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var progressText by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var engineReady by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    val modelExists = remember { mutableStateOf(LocalModel.file(context).exists()) }
 
-    fun loadImage(uri: Uri) {
+    fun saveImage(bitmap: Bitmap) {
+        val file = File(context.cacheDir, "current_discovery.jpg")
+        FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        image = bitmap
+        imagePath = file.absolutePath
+        answer = ""
+        error = ""
+    }
+
+    fun chooseUri(uri: Uri) {
         try {
             context.contentResolver.openInputStream(uri).use { stream ->
-                image = BitmapFactory.decodeStream(stream)
-                result = null
-                error = ""
+                val bitmap = BitmapFactory.decodeStream(stream) ?: error("تعذر قراءة الصورة")
+                saveImage(bitmap)
             }
-        } catch (_: Exception) { error = "تعذّر فتح الصورة. جرّب صورة أخرى." }
+        } catch (t: Throwable) { error = t.message ?: "تعذّر فتح الصورة" }
     }
 
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) loadImage(uri)
+        if (uri != null) chooseUri(uri)
     }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
-        if (bitmap != null) { image = bitmap; result = null; error = "" }
+        if (bitmap != null) saveImage(bitmap)
     }
 
-    fun identify(userQuestion: String = "") {
-        val selected = image
-        if (selected == null) { error = "التقط صورة أو اختر صورة أولاً."; return }
-        if (endpoint.isBlank()) { showSettings = true; error = "أضف رابط خادم الذكاء الاصطناعي أولاً."; return }
+    fun downloadModel() {
+        if (downloading) return
+        downloading = true
         busy = true
         error = ""
-        val output = ByteArrayOutputStream()
-        selected.compress(Bitmap.CompressFormat.JPEG, 82, output)
-        val encoded = android.util.Base64.encodeToString(output.toByteArray(), android.util.Base64.NO_WRAP)
-        val base = endpoint.trim().trimEnd('/')
-        executor.execute {
+        prefs.edit().putString("hf_token", token.trim()).apply()
+        worker.execute {
             try {
-                val connection = URL(base + "/api/v1/identify").openConnection() as HttpURLConnection
-                connection.requestMethod = "POST"
-                connection.connectTimeout = 20000
-                connection.readTimeout = 90000
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                val payload = JSONObject().put("image_base64", encoded)
-                    .put("mime_type", "image/jpeg").put("language", "ar").put("question", userQuestion)
-                connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-                val status = connection.responseCode
-                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-                val body = stream.bufferedReader().use { it.readText() }
-                connection.disconnect()
-                if (status !in 200..299) throw Exception(JSONObject(body).optString("detail", "فشل تحليل الصورة ($status)"))
-                val json = JSONObject(body)
-                val data = Discovery(
-                    json.optString("name", "غير محدد"), json.optString("category", "عام"),
-                    json.optString("confidence", "غير متاح"), json.optString("summary", ""),
-                    json.optString("description", ""),
-                    json.optJSONArray("facts")?.let { a -> (0 until a.length()).joinToString("\\n") { "• " + a.optString(it) } } ?: "",
-                    json.optJSONArray("uses")?.let { a -> (0 until a.length()).joinToString("\\n") { "• " + a.optString(it) } } ?: "",
-                    json.optString("caution", "")
-                )
-                Handler(Looper.getMainLooper()).post {
-                    result = data
-                    busy = false
-                    val array = try { org.json.JSONArray(history) } catch (_: Exception) { org.json.JSONArray() }
-                    array.put(0, JSONObject().put("name", data.name).put("category", data.category).put("summary", data.summary))
-                    while (array.length() > 30) array.remove(array.length() - 1)
-                    history = array.toString()
-                    prefs.edit().putString("history", history).apply()
+                LocalModel.download(context, token.trim()) { done, total ->
+                    ui.post {
+                        progress = (done.toDouble() / total.coerceAtLeast(1L)).toFloat().coerceIn(0f, 1f)
+                        progressText = "%,.0f / %,.0f MB".format(done / 1048576.0, total / 1048576.0)
+                    }
                 }
-            } catch (e: Exception) {
-                Handler(Looper.getMainLooper()).post {
+                ui.post {
+                    modelExists.value = true
+                    progress = 1f
+                    progressText = "اكتمل تنزيل النموذج"
+                    downloading = false
                     busy = false
-                    error = e.message ?: "تعذّر الاتصال بالخادم."
                 }
+            } catch (t: Throwable) {
+                ui.post { downloading = false; busy = false; error = t.message ?: "فشل تنزيل النموذج" }
+            }
+        }
+    }
+
+    fun initializeModel() {
+        if (!modelExists.value) { error = "نزّل النموذج أولاً."; return }
+        if (busy || engineReady) return
+        busy = true
+        error = ""
+        worker.execute {
+            try {
+                val local = LocalVisionEngine(context)
+                local.initialize()
+                LocalEngineHolder.replace(local)
+                ui.post { engineReady = true; busy = false; error = "المحرك المحلي جاهز. يمكنك فصل الإنترنت بعد اكتمال التنزيل." }
+            } catch (t: Throwable) {
+                ui.post { busy = false; error = t.message ?: "تعذر تشغيل النموذج على هذا الجهاز." }
+            }
+        }
+    }
+
+    fun analyze(followUp: Boolean = false) {
+        if (!engineReady) { error = "شغّل المحرك المحلي أولاً."; return }
+        if (busy) return
+        val path = imagePath
+        if (!followUp && path == null) { error = "التقط صورة أو اختر صورة أولاً."; return }
+        val prompt = if (followUp) question.trim() else
+            "حلّل الصورة بدقة وباللغة العربية. اذكر اسم الشيء المحتمل، وتصنيفه، ووصفاً واضحاً، وحقائق مهمة، واستخداماته، والتحذيرات إن وجدت. ميّز بين ما تراه فعلاً وما لا يمكن الجزم به. لا تخترع معلومات. نظّم الإجابة بعناوين ونقاط."
+        if (followUp && question.isBlank()) { error = "اكتب سؤالك أولاً."; return }
+        busy = true
+        error = ""
+        worker.execute {
+            try {
+                val text = if (followUp) LocalEngineHolder.engine()?.askFollowUp(prompt)
+                    ?: error("المحرك المحلي غير متاح")
+                else LocalEngineHolder.engine()?.ask(path!!, prompt) ?: error("المحرك المحلي غير متاح")
+                ui.post { answer = text; question = ""; busy = false }
+            } catch (t: Throwable) {
+                ui.post { busy = false; error = t.message ?: "حدث خطأ أثناء التحليل المحلي." }
             }
         }
     }
@@ -143,169 +159,103 @@ fun DiscoverLearnApp() {
     MaterialTheme(colorScheme = darkColorScheme(background = Ink, surface = CardBg, primary = Color(0xFFB78AFF))) {
         Scaffold(containerColor = Ink, bottomBar = {
             NavigationBar(containerColor = Color(0xFF171333)) {
-                NavigationBarItem(selected = tab == 0, onClick = { tab = 0; showHistory = false },
-                    icon = { Icon(Icons.Default.Home, null) }, label = { Text("الرئيسية") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1; showHistory = true },
-                    icon = { Icon(Icons.Default.Bookmarks, null) }, label = { Text("مكتبتي") })
-                NavigationBarItem(selected = false, onClick = { showSettings = true },
-                    icon = { Icon(Icons.Default.Settings, null) }, label = { Text("الإعدادات") })
+                NavigationBarItem(selected = true, onClick = {}, icon = { Icon(Icons.Default.Home, null) }, label = { Text("الرئيسية") })
+                NavigationBarItem(selected = false, onClick = { showSettings = true }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("الإعدادات") })
             }
         }) { padding ->
-            if (showHistory) {
-                HistoryScreen(history, onBack = { showHistory = false; tab = 0 }, onOpen = { item ->
-                    result = Discovery(item.optString("name"), item.optString("category"), "غير متاح",
-                        item.optString("summary"), "", "", "", "")
-                    showHistory = false
-                    tab = 0
-                })
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(padding)
-                        .background(Brush.verticalGradient(listOf(Color(0xFF24104B), Ink, Color(0xFF0B1027))))
-                        .padding(horizontal = 18.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)
-                ) {
-                    item {
-                        Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, "الإعدادات", tint = Color.White) }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text("اكتشف وتعلّم", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-                                Text("معرفة أعمق .. لعالم أوسع", color = Color(0xFFD6C8F6), fontSize = 13.sp)
+            Column(
+                Modifier.fillMaxSize().padding(padding)
+                    .background(Brush.verticalGradient(listOf(Color(0xFF24104B), Ink, Color(0xFF0B1027))))
+                    .verticalScroll(rememberScrollState()).padding(18.dp),
+                horizontalAlignment = Alignment.End
+            ) {
+                Text("اكتشف وتعلّم", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Text("ذكاء اصطناعي محلي على هاتفك", color = Color(0xFFD6C8F6))
+                Spacer(Modifier.height(18.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = CardBg), shape = RoundedCornerShape(22.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.End) {
+                        Text("حالة الذكاء الاصطناعي", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text(if (engineReady) "المحرك المحلي جاهز" else if (modelExists.value) "النموذج موجود - يحتاج تشغيل" else "النموذج غير مثبت", color = Aqua)
+                        if (!modelExists.value) {
+                            Text("حجم النموذج نحو 3.66 GB. يلزم اتصال إنترنت ومساحة تخزين كافية للتنزيل الأول فقط.", color = Color.LightGray, textAlign = TextAlign.End)
+                            OutlinedTextField(value = token, onValueChange = { token = it }, modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Hugging Face Access Token (عند طلبه)") },
+                                placeholder = { Text("hf_...") }, singleLine = true)
+                            Text("قبل التنزيل: سجّل الدخول إلى Hugging Face واقبل شروط ترخيص Gemma. يمكن إنشاء رمز قراءة من إعدادات حسابك.", color = Color(0xFFFFD58A), fontSize = 12.sp)
+                            Button(onClick = { downloadModel() }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Violet)) {
+                                Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("تنزيل نموذج الذكاء الاصطناعي")
                             }
-                            Icon(Icons.Default.AutoAwesome, null, tint = Color(0xFFB98AFF), modifier = Modifier.size(34.dp))
+                        } else if (!engineReady) {
+                            Button(onClick = { initializeModel() }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Violet)) { Text("تشغيل المحرك المحلي") }
+                        } else {
+                            Text("يمكنك الآن تحليل الصور دون إرسالها إلى أي خادم.", color = Aqua)
                         }
-                        Spacer(Modifier.height(20.dp))
-                        Card(shape = RoundedCornerShape(25.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent)) {
-                            Box(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xFF4B1A94), Color(0xFF9B25BD), Color(0xFF37206D)))).padding(20.dp)) {
-                                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-                                    Text("كل ما حولك يحمل حكاية", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                                    Text("التقط صورة، وسنساعدك على فهم ما تراه", color = Color(0xFFF1E7FF), fontSize = 13.sp)
-                                    Spacer(Modifier.height(12.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Button(onClick = { gallery.launch("image/*") }, colors = ButtonDefaults.buttonColors(containerColor = Color.White)) {
-                                            Icon(Icons.Default.PhotoLibrary, null, tint = Violet)
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("المعرض", color = Violet)
-                                        }
-                                        Button(onClick = { camera.launch(null) }, colors = ButtonDefaults.buttonColors(containerColor = Aqua)) {
-                                            Icon(Icons.Default.CameraAlt, null, tint = Ink)
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("التقط صورة", color = Ink)
-                                        }
-                                    }
+                        if (downloading) {
+                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                            Text(progressText, color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                Card(shape = RoundedCornerShape(25.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent)) {
+                    Box(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xFF4B1A94), Color(0xFF9B25BD), Color(0xFF37206D)))).padding(20.dp)) {
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                            Text("كل ما حولك يحمل حكاية", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                            Text("التقط صورة، وسنساعدك على فهم ما تراه", color = Color(0xFFF1E7FF))
+                            Spacer(Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(onClick = { gallery.launch("image/*") }, colors = ButtonDefaults.buttonColors(containerColor = Color.White)) {
+                                    Icon(Icons.Default.PhotoLibrary, null, tint = Violet); Text("المعرض", color = Violet)
+                                }
+                                Button(onClick = { camera.launch(null) }, colors = ButtonDefaults.buttonColors(containerColor = Aqua)) {
+                                    Icon(Icons.Default.CameraAlt, null, tint = Ink); Text("التقط صورة", color = Ink)
                                 }
                             }
                         }
-                        Spacer(Modifier.height(18.dp))
-                        Text("اختر صورة واضحة لشيء واحد قدر الإمكان، ثم اضغط تحليل الصورة للحصول على تعريف وشرح تفصيلي.",
-                            color = Color(0xFFCDC6E8), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.End)
-                        Spacer(Modifier.height(14.dp))
-                        image?.let { selected ->
-                            Image(bitmap = selected.asImageBitmap(), contentDescription = "الصورة المختارة",
-                                modifier = Modifier.fillMaxWidth().heightIn(max = 250.dp))
-                            Spacer(Modifier.height(10.dp))
-                            Button(onClick = { identify() }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = Violet)) {
-                                Icon(Icons.Default.AutoAwesome, null)
-                                Spacer(Modifier.width(8.dp))
-                                Text(if (busy) "جارٍ التحليل..." else "حلّل الصورة بالذكاء الاصطناعي")
-                            }
-                        }
-                        if (busy) { Spacer(Modifier.height(12.dp)); LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                        if (error.isNotBlank()) {
-                            Spacer(Modifier.height(10.dp))
-                            Text(error, color = Color(0xFFFF9A9A), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.End)
-                        }
-                        result?.let { data ->
-                            Spacer(Modifier.height(20.dp))
-                            ResultCard(data)
+                    }
+                }
+                image?.let { selected ->
+                    Spacer(Modifier.height(16.dp))
+                    Image(bitmap = selected.asImageBitmap(), contentDescription = "الصورة المختارة",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 270.dp))
+                    Button(onClick = { analyze(false) }, enabled = engineReady && !busy, modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Violet)) {
+                        Icon(Icons.Default.AutoAwesome, null); Text("حلّل الصورة محلياً")
+                    }
+                }
+                if (busy) { Spacer(Modifier.height(10.dp)); CircularProgressIndicator(color = Aqua) }
+                if (error.isNotBlank()) Text(error, color = Color(0xFFFFA0A0), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), textAlign = TextAlign.End)
+                if (answer.isNotBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Card(colors = CardDefaults.cardColors(containerColor = CardBg)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.End) {
+                            Text("نتيجة التحليل", color = Aqua, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                            Text(answer, color = Color.White, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.End)
                             Spacer(Modifier.height(12.dp))
                             OutlinedTextField(value = question, onValueChange = { question = it }, modifier = Modifier.fillMaxWidth(),
-                                label = { Text("اسأل سؤالاً إضافياً عن هذا الشيء") }, shape = RoundedCornerShape(16.dp))
-                            Button(onClick = { identify(question); question = "" }, enabled = !busy && question.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Violet)) {
-                                Text("أرسل سؤالي")
+                                label = { Text("اسأل سؤالاً إضافياً عن الصورة") })
+                            Button(onClick = { analyze(true) }, enabled = engineReady && !busy, modifier = Modifier.fillMaxWidth()) {
+                                Text("إرسال السؤال")
                             }
                         }
-                        Spacer(Modifier.height(18.dp))
-                        Text("مجالات الاكتشاف", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.End)
-                    }
-                    items(listOf("الحيوانات 🐾", "النباتات 🌿", "الحشرات 🦋", "الأجهزة والتقنيات 💡", "الأدوات اليومية 🧰", "المعالم والآثار 🏛️", "الأطعمة 🍎", "الصخور والمعادن 💎")) { label ->
-                        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = CardDefaults.cardColors(containerColor = CardBg), shape = RoundedCornerShape(15.dp)) {
-                            Text(label, Modifier.fillMaxWidth().padding(14.dp), color = Color.White, textAlign = TextAlign.End)
-                        }
                     }
                 }
+                Spacer(Modifier.height(28.dp))
             }
         }
-        if (showSettings) {
-            AlertDialog(onDismissRequest = { showSettings = false },
-                title = { Text("إعدادات محرك الذكاء الاصطناعي", textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth()) },
-                text = {
-                    Column {
-                        Text("رابط الخادم (Backend URL). لا تضع مفتاح OpenAI هنا.", fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(value = endpoint, onValueChange = { endpoint = it },
-                            label = { Text("https://your-service.example.com") }, singleLine = true)
-                        Text("انشر خادم المشروع أولاً وأضف OPENAI_API_KEY كمتغير سري في الاستضافة.", fontSize = 12.sp, color = Color.Gray)
-                    }
-                },
-                confirmButton = { TextButton(onClick = { prefs.edit().putString("endpoint", endpoint.trim()).apply(); showSettings = false }) { Text("حفظ") } },
-                dismissButton = { TextButton(onClick = { showSettings = false }) { Text("إغلاق") } }
-            )
-        }
+        if (showSettings) AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text("الإعدادات") },
+            text = { Text("يعمل التحليل عبر محرك LiteRT-LM على الجهاز. لا يوجد حقل لخادم خارجي ولا يتم رفع الصور.") },
+            confirmButton = { TextButton(onClick = { showSettings = false }) { Text("إغلاق") } }
+        )
     }
 }
 
-@Composable
-private fun ResultCard(data: Discovery) {
-    Card(colors = CardDefaults.cardColors(containerColor = CardBg), shape = RoundedCornerShape(22.dp)) {
-        Column(Modifier.fillMaxWidth().padding(17.dp), horizontalAlignment = Alignment.End) {
-            Text(data.name, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Text(data.category + " • مستوى الثقة: " + data.confidence, color = Aqua, fontSize = 12.sp)
-            if (data.summary.isNotBlank()) Section("نبذة مختصرة", data.summary)
-            if (data.description.isNotBlank()) Section("الشرح التفصيلي", data.description)
-            if (data.facts.isNotBlank()) Section("معلومات وحقائق", data.facts)
-            if (data.uses.isNotBlank()) Section("الاستخدامات أو الأهمية", data.uses)
-            if (data.caution.isNotBlank()) Section("تنبيه مهم", data.caution)
-        }
-    }
-}
-
-@Composable
-private fun Section(title: String, body: String) {
-    Spacer(Modifier.height(12.dp))
-    Text(title, color = Color(0xFFB98AFF), fontWeight = FontWeight.Bold,
-        modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.End)
-    Text(body, color = Color(0xFFE5E0F4), modifier = Modifier.fillMaxWidth(),
-        textAlign = TextAlign.End, lineHeight = 22.sp)
-}
-
-@Composable
-private fun HistoryScreen(history: String, onBack: () -> Unit, onOpen: (JSONObject) -> Unit) {
-    val saved = remember(history) {
-        val array = try { org.json.JSONArray(history) } catch (_: Exception) { org.json.JSONArray() }
-        (0 until array.length()).mapNotNull { array.optJSONObject(it) }
-    }
-    Column(Modifier.fillMaxSize().background(Ink).padding(18.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = onBack) { Text("عودة") }
-            Text("مكتبتي", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-        }
-        if (saved.isEmpty()) Text("لم تحفظ أي اكتشاف بعد.", color = Color.LightGray,
-            modifier = Modifier.fillMaxWidth().padding(top = 40.dp), textAlign = TextAlign.Center)
-        LazyColumn {
-            items(saved) { item ->
-                Card(Modifier.fillMaxWidth().padding(vertical = 5.dp).clickable { onOpen(item) },
-                    colors = CardDefaults.cardColors(containerColor = CardBg)) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), horizontalAlignment = Alignment.End) {
-                        Text(item.optString("name"), color = Color.White, fontWeight = FontWeight.Bold)
-                        Text(item.optString("category"), color = Aqua, fontSize = 12.sp)
-                        Text(item.optString("summary"), color = Color.LightGray, maxLines = 2)
-                    }
-                }
-            }
-        }
-    }
+private object LocalEngineHolder {
+    @Volatile private var current: LocalVisionEngine? = null
+    fun replace(value: LocalVisionEngine) { current?.close(); current = value }
+    fun engine(): LocalVisionEngine? = current
 }
