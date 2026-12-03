@@ -91,7 +91,7 @@ internal class LocalVisionEngine(private val context: Context) : AutoCloseable {
 
     fun askFollowUp(prompt: String): String {
         val chat = checkNotNull(conversation) { "ابدأ بتحليل صورة أولاً." }
-        return chat.sendMessage(prompt).text
+        return chat.sendMessage(prompt).toString()
     }
 
     override fun close() {
