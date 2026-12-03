@@ -86,12 +86,22 @@ internal class LocalVisionEngine(private val context: Context) : AutoCloseable {
 
     fun ask(imagePath: String, prompt: String): String {
         val chat = checkNotNull(conversation) { "المحرك المحلي غير مهيأ." }
-        return chat.sendMessage(Contents.of(Content.Text(prompt), Content.ImageFile(imagePath))).toString()
+        val image = File(imagePath)
+        check(image.exists() && image.length() > 0L) { "ملف الصورة غير موجود أو فارغ." }
+        val response = chat.sendMessage(Contents.of(
+            Content.ImageFile(image.absolutePath),
+            Content.Text(prompt)
+        ))
+        return response.text.trim().also {
+            check(it.isNotBlank()) { "أعاد النموذج استجابة فارغة. تحقق من توافق ملف النموذج ومحرك الرؤية، ثم أعد المحاولة." }
+        }
     }
 
     fun askFollowUp(prompt: String): String {
         val chat = checkNotNull(conversation) { "ابدأ بتحليل صورة أولاً." }
-        return chat.sendMessage(prompt).toString()
+        return chat.sendMessage(prompt).text.trim().also {
+            check(it.isNotBlank()) { "أعاد النموذج استجابة فارغة." }
+        }
     }
 
     override fun close() {
