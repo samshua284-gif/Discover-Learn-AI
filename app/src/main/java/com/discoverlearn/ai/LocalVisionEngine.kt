@@ -42,7 +42,7 @@ internal object LocalModel {
             val total = connection.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull()
                 ?: connection.contentLengthLong.takeIf { it > 0 } ?: MODEL_BYTES
             connection.inputStream.use { input ->
-                partial.outputStream().buffered().let { it }.use { output ->
+                java.io.FileOutputStream(partial, true).buffered().use { output ->
                     val buffer = ByteArray(1024 * 1024)
                     var count: Int
                     var done = existing
