@@ -65,6 +65,10 @@ private fun DiscoverLearnApp() {
     var engineStatus by remember { mutableStateOf("النموذج موجود - يحتاج تشغيل") }
     var showSettings by remember { mutableStateOf(false) }
     val modelExists = remember { mutableStateOf(LocalModel.file(context).exists()) }
+    var imageQuery by remember { mutableStateOf("") }
+    val relatedImages = remember { mutableStateListOf<RelatedImage>() }
+    var imageSearchBusy by remember { mutableStateOf(false) }
+    var imageSaveStatus by remember { mutableStateOf("") }
 
     // Reduce image dimensions before inference to limit RAM use and vision latency.
     fun saveImage(source: Bitmap) {
@@ -81,6 +85,9 @@ private fun DiscoverLearnApp() {
         image = bitmap
         imagePath = file.absolutePath
         answer = ""
+        relatedImages.clear()
+        imageQuery = ""
+        imageSaveStatus = ""
         error = ""
     }
 
@@ -159,7 +166,7 @@ private fun DiscoverLearnApp() {
         val path = imagePath
         if (!followUp && path == null) { error = "التقط صورة أو اختر صورة أولاً."; return }
         val prompt = if (followUp) question.trim() else
-            "حلّل الصورة بالعربية في إجابة قصيرة جداً لا تتجاوز 60 كلمة. اذكر أهم شيء ظاهر، وما هو، وعلامة أو علامتين تبرران التعرف عليه. لا تخمّن؛ إذا لم تتضح الصورة فقل ذلك مباشرة."
+            "أنت محلل صور تعليمي دقيق. حلّل الصورة بالعربية بإجابة منظمة لا تتجاوز 180 كلمة. ابدأ بتحديد العنصر أو المشهد الأبرز واسمه ونوعه. ثم اذكر السمات المرئية التي تدعم التعرف عليه، مثل الشكل واللون والمواد والعلامات والنقوش والأجزاء الظاهرة، واشرح وظيفته أو دلالته فقط إذا كان ذلك مدعوماً بما يظهر. إذا أمكن تحديد الشركة أو الفصيلة فاذكرها مع درجة الثقة والقرينة المرئية؛ وإلا فقل إنها غير قابلة للتأكيد من الصورة. لا تخمّن الطراز أو سنة الصنع أو المواصفات غير الظاهرة، ولا تضف معلومات غير مؤكدة. افصل بوضوح بين ما تراه وما تستنتجه، واذكر ما لا يمكن الجزم به."
         if (followUp && question.isBlank()) { error = "اكتب سؤالك أولاً."; return }
         busy = true
         engineStatus = if (followUp) "جارٍ تجهيز الإجابة عن سؤالك..." else "جارٍ تحليل الصورة محلياً بحجم مصغّر لتقليل زمن المعالجة."
@@ -172,6 +179,39 @@ private fun DiscoverLearnApp() {
                 ui.post { answer = text; question = ""; busy = false; engineStatus = "اكتمل التحليل المحلي." }
             } catch (t: Throwable) {
                 ui.post { busy = false; engineStatus = "تعذّر إكمال التحليل."; error = t.message ?: "حدث خطأ أثناء التحليل المحلي." }
+            }
+        }
+    }
+
+    fun searchRelatedImages() {
+        val query = imageQuery.trim()
+        if (query.isBlank()) { imageSaveStatus = "اكتب اسم الشيء أو المعلومة أولاً."; return }
+        if (imageSearchBusy) return
+        imageSearchBusy = true
+        imageSaveStatus = ""
+        relatedImages.clear()
+        worker.execute {
+            try {
+                val found = RelatedImageService.search(query)
+                ui.post {
+                    relatedImages.clear()
+                    relatedImages.addAll(found)
+                    imageSearchBusy = false
+                    imageSaveStatus = if (found.isEmpty()) "لم نعثر على صور مناسبة. جرّب عبارة بحث أخرى." else "عُثر على " + found.size + " صور. تحقق من ملاءمتها قبل استخدامها."
+                }
+            } catch (t: Throwable) {
+                ui.post { imageSearchBusy = false; imageSaveStatus = t.message ?: "تعذّر البحث عن الصور." }
+            }
+        }
+    }
+
+    fun saveRelatedImage(item: RelatedImage) {
+        worker.execute {
+            try {
+                val message = RelatedImageService.save(context, item)
+                ui.post { imageSaveStatus = message }
+            } catch (t: Throwable) {
+                ui.post { imageSaveStatus = t.message ?: "تعذّر حفظ الصورة." }
             }
         }
     }
@@ -260,6 +300,21 @@ private fun DiscoverLearnApp() {
                                 label = { Text("اسأل سؤالاً إضافياً عن الصورة") })
                             Button(onClick = { analyze(true) }, enabled = engineReady && !busy, modifier = Modifier.fillMaxWidth()) {
                                 Text("إرسال السؤال")
+                            }
+                            Spacer(Modifier.height(18.dp))
+                            Divider(color = Color(0xFF514477))
+                            Spacer(Modifier.height(12.dp))
+                            Text("صور توضيحية للمعلومة", color = Aqua, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text("ابحث في Wikimedia Commons عن صور مرتبطة بالموضوع. البحث يحتاج اتصال إنترنت.", color = Color.LightGray, fontSize = 12.sp, textAlign = TextAlign.End)
+                            OutlinedTextField(value = imageQuery, onValueChange = { imageQuery = it }, modifier = Modifier.fillMaxWidth(), label = { Text("اسم الشيء أو المعلومة") }, placeholder = { Text("مثال: ناقلة نفط، نبات السدر، كاميرا...") }, singleLine = true)
+                            Button(onClick = { searchRelatedImages() }, enabled = !imageSearchBusy, modifier = Modifier.fillMaxWidth()) { Text(if (imageSearchBusy) "جارٍ البحث..." else "اعرض صوراً للمعلومة") }
+                            if (imageSearchBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            if (imageSaveStatus.isNotBlank()) Text(imageSaveStatus, color = Aqua, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
+                            relatedImages.forEach { item ->
+                                Spacer(Modifier.height(10.dp))
+                                Image(bitmap = item.bitmap.asImageBitmap(), contentDescription = item.title, modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp))
+                                Text(item.title, color = Color.White, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
+                                TextButton(onClick = { saveRelatedImage(item) }, modifier = Modifier.align(Alignment.End)) { Text("حفظ الصورة في المعرض") }
                             }
                         }
                     }
