@@ -70,7 +70,7 @@ internal class LocalVisionEngine(private val context: Context) : AutoCloseable {
         check(model.exists() && model.length() > 1000000000L) { "نزّل النموذج أولاً." }
         val instance = Engine(EngineConfig(
             modelPath = model.absolutePath,
-            backend = Backend.CPU(),
+            backend = Backend.GPU(),
             visionBackend = Backend.GPU(),
             cacheDir = context.cacheDir.absolutePath
         ))
