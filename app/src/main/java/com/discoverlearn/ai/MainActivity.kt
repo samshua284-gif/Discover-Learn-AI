@@ -68,7 +68,7 @@ private fun DiscoverLearnApp() {
 
     // Reduce image dimensions before inference to limit RAM use and vision latency.
     fun saveImage(source: Bitmap) {
-        val maxSide = 768
+        val maxSide = 512
         val scale = minOf(1f, maxSide.toFloat() / maxOf(source.width, source.height))
         val bitmap = if (scale < 1f) Bitmap.createScaledBitmap(
             source,
@@ -159,10 +159,10 @@ private fun DiscoverLearnApp() {
         val path = imagePath
         if (!followUp && path == null) { error = "التقط صورة أو اختر صورة أولاً."; return }
         val prompt = if (followUp) question.trim() else
-            "حلّل الصورة باللغة العربية بإيجاز ودقة: حدّد أبرز الأشياء الظاهرة وماهيتها وخصائصها واستخداماتها المحتملة. اذكر فقط ما تدعمه الصورة، وصرّح بعدم اليقين عند الحاجة. رتّب الإجابة في نقاط واضحة."
+            "حلّل الصورة بالعربية في إجابة قصيرة جداً لا تتجاوز 60 كلمة. اذكر أهم شيء ظاهر، وما هو، وعلامة أو علامتين تبرران التعرف عليه. لا تخمّن؛ إذا لم تتضح الصورة فقل ذلك مباشرة."
         if (followUp && question.isBlank()) { error = "اكتب سؤالك أولاً."; return }
         busy = true
-        engineStatus = if (followUp) "جارٍ تجهيز الإجابة عن سؤالك..." else "جارٍ تحليل الصورة محلياً؛ قد يستغرق ذلك وقتاً حسب النموذج."
+        engineStatus = if (followUp) "جارٍ تجهيز الإجابة عن سؤالك..." else "جارٍ تحليل الصورة محلياً بحجم مصغّر لتقليل زمن المعالجة."
         error = ""
         worker.execute {
             try {
